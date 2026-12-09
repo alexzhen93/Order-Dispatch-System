@@ -906,6 +906,21 @@
   }
   .out-btn:hover{ filter: brightness(1.1); }
   .out-btn:active{ transform: scale(0.96); }
+  /* "Complete All" in the Out for Delivery header */
+  .complete-all-btn{
+    background: var(--green); color: #062012; border:none; border-radius:7px;
+    padding: 9px 16px; cursor:pointer;
+    font-family: var(--font-display); font-size:14px; font-weight:700; letter-spacing:0.05em; text-transform:uppercase;
+    transition: filter .15s ease, transform .1s ease;
+  }
+  .complete-all-btn:hover, .complete-all-btn:focus-visible{ filter: brightness(1.1); outline:none; }
+  .complete-all-btn:active{ transform: scale(0.97); }
+  .complete-all-list{ margin: 0 0 6px; padding:0; list-style:none; display:grid; gap:6px; }
+  .complete-all-list li{
+    display:flex; justify-content:space-between; gap:12px; text-transform:uppercase;
+    background: var(--bg); border:1px solid var(--border); border-radius:7px; padding:8px 12px; font-size:14px;
+  }
+  .complete-all-list .n{ font-family: var(--font-mono); color: var(--text-muted); white-space:nowrap; }
   .req-mark{ text-transform:none; letter-spacing:0; font-weight:400; color: var(--text-faint); }
 
   .icon-btn{
@@ -1338,7 +1353,12 @@
     <div class="board-head">
       <h2>Out for Delivery</h2>
       <span class="sub">Grouped by driver — mark each invoice delivered, or bring it back to dispatch</span>
+      <button type="button" class="complete-all-btn" id="out-complete-all-btn" style="display:none;">✓ Complete All</button>
     </div>
+    <div class="board-search-row" id="out-search-row">
+      <input type="text" id="out-search" class="completed-search board-search" placeholder="Search driver, invoice, company, freight, address, or note…" autocomplete="off">
+    </div>
+
     <div class="completed-list-wrap out-list-wrap" id="out-list-wrap">
       <table class="completed-table out-table">
         <colgroup>
@@ -1366,8 +1386,8 @@
     </div>
     <div class="empty-state" id="out-empty">
       <div class="icon">🚚</div>
-      <p class="big">Nothing out for delivery</p>
-      <p>Deliveries sent out with a driver will appear here.</p>
+      <p class="big" id="out-empty-title">Nothing out for delivery</p>
+      <p id="out-empty-sub">Deliveries sent out with a driver will appear here.</p>
     </div>
   </section>
 
@@ -1463,6 +1483,22 @@
     <dl class="detail-list" id="detail-list"></dl>
     <div class="proof-modal-actions" style="margin-top:18px;">
       <button type="button" class="modal-btn modal-btn-ghost" id="detail-close-btn">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="complete-all-modal-overlay">
+  <div class="modal">
+    <div class="modal-header">
+      <h3 id="complete-all-title">Complete all?</h3>
+      <button type="button" class="modal-close-btn" id="complete-all-close" aria-label="Close">✕</button>
+    </div>
+    <p class="modal-sub" id="complete-all-sub"></p>
+    <ul class="complete-all-list" id="complete-all-list"></ul>
+    <p class="hint" style="margin:10px 0 16px;">No proof photos are added this way. You can add one to any order later from the Completed tab.</p>
+    <div class="proof-modal-actions">
+      <button type="button" class="modal-btn modal-btn-ghost" id="complete-all-cancel">Cancel</button>
+      <button type="button" class="modal-btn modal-btn-primary" id="complete-all-confirm">Complete All</button>
     </div>
   </div>
 </div>
@@ -1842,6 +1878,12 @@
   const outGrid = document.getElementById('out-grid');
   const outEmpty = document.getElementById('out-empty');
   const outListWrap = document.getElementById('out-list-wrap');
+  const outSearchInput = document.getElementById('out-search');
+  const outSearchRow = document.getElementById('out-search-row');
+  const outCompleteAllBtn = document.getElementById('out-complete-all-btn');
+  const outEmptyTitle = document.getElementById('out-empty-title');
+  const outEmptySub = document.getElementById('out-empty-sub');
+  let outSearchQuery = '';
   const boardTab = document.querySelector('.tab[data-tab="board"]');
 
   const toast = document.getElementById('toast');
@@ -3474,9 +3516,9 @@
 
   // One list, grouped under each driver's name so it is clear who has which invoices.
   // Drivers are listed A–Z (names compared ignoring case); orders with no driver named go last.
-  function outGroupsByDriver(){
+  function outGroupsByDriver(orders){
     const groups = new Map();
-    outList.forEach(o => {
+    orders.forEach(o => {
       const key = normKey(o.driver);
       if(!groups.has(key)) groups.set(key, { key, label: key ? displayText(o.driver, 'name') : 'No driver named', orders: [] });
       groups.get(key).orders.push(o);
@@ -3486,6 +3528,27 @@
     list.sort((a, b) => ((a.key === '') - (b.key === '')) || a.label.localeCompare(b.label));
     return list;
   }
+
+  // Every word typed must appear somewhere in the order — driver, invoice, company, freight /
+  // pick up person, address or note — in any order.
+  function orderMatchesOutSearch(o){
+    const terms = outSearchQuery.toLowerCase().split(/\s+/).filter(Boolean);
+    if(!terms.length) return true;
+    const hay = [o.driver, o.invoice, o.companyName, o.company, o.address, o.note]
+      .map(v => (v || '').toLowerCase()).join(' \n ');
+    return terms.every(t => hay.includes(t));
+  }
+  outSearchInput.addEventListener('input', () => {
+    outSearchQuery = outSearchInput.value;
+    renderOut();
+  });
+  outSearchInput.addEventListener('keydown', (e) => {
+    if(e.key === 'Escape' && outSearchInput.value){
+      outSearchInput.value = '';
+      outSearchQuery = '';
+      renderOut();
+    }
+  });
 
   function outRowHtml(order){
     const dash = '<span class="cell-empty">—</span>';
@@ -3530,7 +3593,10 @@
   }
 
   function renderOut(){
-    outGrid.innerHTML = outGroupsByDriver().map(g => {
+    const shown = outList.filter(orderMatchesOutSearch);
+    const searching = outSearchQuery.trim() !== '';
+    outSearchRow.style.display = outList.length ? '' : 'none';
+    outGrid.innerHTML = outGroupsByDriver(shown).map(g => {
       const unpaid = g.orders.filter(o => !o.paid).length;
       const meta = g.orders.length + (g.orders.length === 1 ? ' invoice' : ' invoices') + (unpaid ? ' · ' + unpaid + ' unpaid' : '');
       return (
@@ -3542,9 +3608,15 @@
         g.orders.map(outRowHtml).join('')
       );
     }).join('');
-    outListWrap.style.display = outList.length ? '' : 'none';
-    outEmpty.style.display = outList.length ? 'none' : 'block';
-    countOut.textContent = outList.length;
+    outListWrap.style.display = shown.length ? '' : 'none';
+    outEmpty.style.display = shown.length ? 'none' : 'block';
+    outEmptyTitle.textContent = (outList.length && searching) ? 'No matches' : 'Nothing out for delivery';
+    outEmptySub.textContent = (outList.length && searching)
+      ? 'No orders out for delivery match your search.'
+      : 'Deliveries sent out with a driver will appear here.';
+    countOut.textContent = outList.length;   // the tab always shows the total out, not just matches
+    outCompleteAllBtn.style.display = shown.length ? '' : 'none';
+    outCompleteAllBtn.textContent = '✓ ' + (searching ? 'Complete Shown' : 'Complete All') + ' (' + shown.length + ')';
     outGrid.querySelectorAll('.complete-btn').forEach(btn => btn.addEventListener('click', onCompleteClick));
     outGrid.querySelectorAll('.back-btn').forEach(btn => btn.addEventListener('click', onBackToDispatchClick));
     outGrid.querySelectorAll('.delete-btn').forEach(btn => btn.addEventListener('click', onDeleteClick));
@@ -3785,6 +3857,86 @@
     if(e.key === 'Enter'){ e.preventDefault(); confirmOut(); }
     else if(e.key === 'Escape'){ closeOutModal(); }
   });
+
+  // ---------- Complete All (Out for Delivery) ----------
+  // Marks every order in the list as delivered in one go. While a search is active it applies to
+  // the orders that are shown. No proof photos are taken; each order is left with the "proof needed"
+  // icon in Completed (orders that already have a photo keep it).
+  const completeAllOverlay = document.getElementById('complete-all-modal-overlay');
+  const completeAllTitle = document.getElementById('complete-all-title');
+  const completeAllSub = document.getElementById('complete-all-sub');
+  const completeAllListEl = document.getElementById('complete-all-list');
+  const completeAllConfirm = document.getElementById('complete-all-confirm');
+  let completeAllIds = [];
+
+  function openCompleteAllModal(){
+    const targets = outList.filter(orderMatchesOutSearch);
+    if(!targets.length) return;
+    completeAllIds = targets.map(o => o.id);
+    const searching = outSearchQuery.trim() !== '';
+    const n = targets.length;
+    completeAllTitle.textContent = (searching ? 'Complete shown?' : 'Complete all?');
+    completeAllSub.textContent = 'Mark ' + n + (n === 1 ? ' order' : ' orders') + ' as delivered' + (searching ? ' (only the ones matching your search)' : '') + '?';
+    completeAllListEl.innerHTML = outGroupsByDriver(targets).map(g =>
+      '<li><span>🚚 ' + escapeHtml(g.label) + '</span><span class="n">' + g.orders.length + (g.orders.length === 1 ? ' invoice' : ' invoices') + '</span></li>'
+    ).join('');
+    completeAllConfirm.disabled = false;
+    completeAllOverlay.classList.add('show');
+    setTimeout(() => completeAllConfirm.focus(), 50);
+  }
+  function closeCompleteAllModal(){
+    completeAllOverlay.classList.remove('show');
+    completeAllIds = [];
+  }
+  async function dbUpdateOrdersIn(ids, fields){
+    const { error } = await db.from('orders').update(fields).in('id', ids);
+    if(error){ console.error(error); return false; }
+    return true;
+  }
+  async function confirmCompleteAll(){
+    const targets = outList.filter(o => completeAllIds.includes(o.id));   // still out right now
+    if(!targets.length){ closeCompleteAllModal(); return; }
+    completeAllConfirm.disabled = true;
+    const completedAt = new Date();
+    const toastHtml = 'Completed ' + targets.length + (targets.length === 1 ? ' order' : ' orders');
+
+    if(db){
+      const base = { status: 'completed', completed_at: completedAt.toISOString(), arrived: false };
+      const withPhoto = targets.filter(o => o.proofImage).map(o => o.id);
+      const withoutPhoto = targets.filter(o => !o.proofImage).map(o => o.id);
+      const results = await Promise.all([
+        withoutPhoto.length ? dbUpdateOrdersIn(withoutPhoto, Object.assign({}, base, { proof_pending: true })) : true,
+        withPhoto.length ? dbUpdateOrdersIn(withPhoto, Object.assign({}, base, { proof_pending: false })) : true,
+      ]);
+      closeCompleteAllModal();
+      if(results.some(r => !r)){ showToast('Could not complete all the orders — please try again'); return; }
+      showToast(toastHtml);
+      // realtime UPDATE events move each order to Completed and re-render
+      return;
+    }
+
+    closeCompleteAllModal();
+    targets.forEach(o => {
+      const idx = outList.findIndex(x => x.id === o.id);
+      if(idx === -1) return;
+      outList.splice(idx, 1);
+      o.status = 'completed';
+      o.completedAt = completedAt;
+      o.arrived = false;
+      o.proofPending = !o.proofImage;
+      completed.unshift(o);
+    });
+    renderBoard();
+    renderOut();
+    renderCompleted();
+    showToast(toastHtml);
+  }
+  outCompleteAllBtn.addEventListener('click', openCompleteAllModal);
+  completeAllConfirm.addEventListener('click', confirmCompleteAll);
+  document.getElementById('complete-all-cancel').addEventListener('click', closeCompleteAllModal);
+  document.getElementById('complete-all-close').addEventListener('click', closeCompleteAllModal);
+  completeAllOverlay.addEventListener('click', (e) => { if(e.target === completeAllOverlay) closeCompleteAllModal(); });
+  document.addEventListener('keydown', (e) => { if(e.key === 'Escape' && completeAllOverlay.classList.contains('show')) closeCompleteAllModal(); });
 
   // ---------- Invoice details (Out for Delivery and Completed) ----------
   // Clicking a row (anywhere except its buttons) opens everything recorded for that invoice, notes included.
